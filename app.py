@@ -1081,7 +1081,7 @@ def logo_pil(which: str = "blanc"):
 FONT = "Segoe UI"                 # Police Windows moderne (repli automatique ailleurs)
 
 # Palette calquée sur le site wrad.fr
-BG = "#09090B"                    # Fond général (comme le site)
+BG = "#050506"                    # Fond général (ink de wrad.fr)
 SIDEBAR = "#0D0D10"               # Barre latérale
 SURFACE = "#141417"               # Cartes
 SURFACE_2 = "#18181B"             # Champs, lignes de tableau
@@ -1139,10 +1139,12 @@ STATUS_COLORS = {
     "Perdu": (RED, "#2d1213"),
     "En cours": (GREEN, "#0f2919"),
     "Terminé": (TEXT_2, "#24242a"),
+    "Archivé": (TEXT_2, "#24242a"),
 }
 
 DEFAULT_SETTINGS = {"coeff_prix": 2.0, "marge_coupe_cm": 5.0, "delai_relance_jours": 3,
-                    "conso_l_100km": 10.0, "prix_carburant_l": 2.00}
+                    "conso_l_100km": 10.0, "prix_carburant_l": 2.00,
+                    "agenda_pauses": []}          # pauses / indisponibilités de l'agenda
 
 # Lieu de la prestation
 LIEU_GARAGE = "Garage"
@@ -1255,6 +1257,8 @@ def normalize_client(c: Dict[str, Any]) -> Dict[str, Any]:
         "parrain": c.get("parrain", ""),
         "dateDevis": c.get("dateDevis", ""),
         "dateRdv": c.get("dateRdv", ""),
+        "heureRdv": c.get("heureRdv", ""),                                  # "HH:MM"
+        "dureeRdvMin": int(c.get("dureeRdvMin", 120) or 120),
         "datePose": c.get("datePose", ""),
         "avisDemande": bool(c.get("avisDemande", False)),
         "categorie": c.get("categorie", ""),            # "D" ou "PAD"
@@ -1342,7 +1346,7 @@ def roll_choices(rolls: List[Dict[str, Any]], only_active: bool = False) -> List
         if r.get("date_achat"):
             label += f" • {iso_to_fr(r['date_achat'])}"
         if r["statut"] != "En cours":
-            label += " (terminé)"
+            label += " (archivé)"
         n = seen.get(label, 0)
         seen[label] = n + 1
         if n:
@@ -1406,12 +1410,12 @@ def global_roll_stats(rolls: List[Dict[str, Any]], clients: List[Dict[str, Any]]
     finished = [r for r in rolls if r["statut"] == "Terminé"]
     if finished:
         moy_veh = sum(stats[r["id"]]["nb_vehicules"] for r in finished) / len(finished)
-        moy_label = f"sur {len(finished)} rouleau{'x' if len(finished) > 1 else ''} terminé{'s' if len(finished) > 1 else ''}"
+        moy_label = f"sur {len(finished)} rouleau{'x' if len(finished) > 1 else ''} archivé{'s' if len(finished) > 1 else ''}"
         cout_moy = sum(r["prix_achat_ttc"] for r in finished) / max(1, sum(stats[r["id"]]["nb_vehicules"] for r in finished))
     else:
         proj = [stats[r["id"]]["projection_total"] for r in rolls if stats[r["id"]]["projection_total"]]
         moy_veh = sum(proj) / len(proj) if proj else None
-        moy_label = "projection (aucun rouleau terminé)" if proj else "pas encore de données"
+        moy_label = "projection (aucun rouleau archivé)" if proj else "pas encore de données"
         done_linked = [c for c in clients if is_done(c) and any(i in stats for i in client_roll_ids(c))]
         rb = {r["id"]: r for r in rolls}
         cout_moy = (sum(client_cost(c, rb) for c in done_linked) / len(done_linked)) if done_linked else None
@@ -1475,7 +1479,7 @@ def dashboard_stats(clients, rolls, settings) -> Dict[str, Any]:
                     rdv.append(c)
             except ValueError:
                 pass
-    rdv.sort(key=lambda c: c["dateRdv"])
+    rdv.sort(key=lambda c: (c["dateRdv"], c.get("heureRdv") or "99:99"))
 
     a_encaisser = [c for c in done if c.get("statutPaiement") in ("À encaisser", "Acompte versé")]
     avis = [c for c in done if not c.get("avisDemande")]
@@ -2796,6 +2800,119 @@ def remove(table: str, item_id: str, msg: str = "Supprimé ✓") -> bool:
 
 
 # -----------------------------------------------------------------------------
+# Habillage wrad.fr (v2) : titres italiques, contours, pilules, animations d'apparition
+# -----------------------------------------------------------------------------
+st.markdown("""
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Montserrat:ital,wght@0,700;0,800;0,900;1,700;1,800;1,900&display=swap');
+  :root { --ink:#050506; --brand:#ff002e; --line:rgba(255,255,255,.08); --line-2:rgba(255,255,255,.14);
+          --card:rgba(255,255,255,.025); --ease:cubic-bezier(.22,1,.36,1); }
+  .stApp { background:
+      radial-gradient(900px 420px at 100% -5%, rgba(255,0,46,.10), transparent 60%),
+      radial-gradient(700px 380px at -10% 110%, rgba(255,0,46,.05), transparent 60%), var(--ink) !important; }
+  [data-testid="stHeader"] { background: rgba(5,5,6,.7) !important; backdrop-filter: blur(16px); }
+
+  /* --- Titres façon « VITRES / TEINTÉES » --- */
+  .wrad-h1 { font-style: italic; font-weight: 900 !important; letter-spacing: -.035em !important;
+      font-size: clamp(1.8rem, 3.6vw, 2.8rem) !important; line-height: 1 !important; margin: .2rem 0 1.2rem !important; }
+  .wrad-h1 .outline { color: #5b5b63; }
+  .wrad-h1 .dot { color: var(--brand); }
+  .wrad-lead { color:#a1a1aa; font-size:.92rem; margin:-.8rem 0 1.2rem; max-width:60ch; }
+  .wrad-lead b { color:#fff; }
+  h3, h4 { font-style: italic; text-transform: uppercase; letter-spacing: -.01em !important; }
+
+  /* --- Cartes (verre fumé) --- */
+  [data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"]:not([class*="st-key-page_"]),
+  [data-testid="stVerticalBlockBorderWrapper"] {
+      background: linear-gradient(180deg, rgba(255,255,255,.035), rgba(255,255,255,.012)) !important;
+      border-color: var(--line) !important; border-radius: 20px !important;
+      transition: border-color .25s var(--ease), transform .25s var(--ease); }
+  [data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"]:not([class*="st-key-page_"]):hover { border-color: var(--line-2) !important; }
+  .wrad-kpi { border-radius: 20px !important; border-color: var(--line) !important;
+      background: linear-gradient(180deg, rgba(255,255,255,.035), rgba(255,255,255,.012)) !important;
+      transition: transform .3s var(--ease), border-color .3s var(--ease) !important; }
+  .wrad-kpi:hover { transform: translateY(-2px); border-color: var(--line-2) !important; }
+  .wrad-kpi > div:nth-child(2) { font-style: italic; font-weight: 900 !important; }
+  .wrad-row { border-radius: 14px !important; border-color: var(--line) !important; background: rgba(255,255,255,.02) !important;
+      transition: border-color .2s var(--ease), background .2s var(--ease) !important; }
+  .wrad-row:hover { border-color: rgba(255,0,46,.35) !important; background: rgba(255,0,46,.04) !important; }
+  .wrad-pill { border-radius: 999px !important; padding: 3px 11px !important; }
+
+  /* --- Boutons pilule (comme « Devis gratuit ») --- */
+  .stButton > button, .stDownloadButton > button, .stFormSubmitButton > button,
+  [data-testid="stPopover"] button, [data-testid="stBaseButton-secondary"], [data-testid="stBaseButton-primary"] {
+      border-radius: 999px !important; text-transform: none !important; letter-spacing: 0 !important;
+      font-family: 'Inter', sans-serif !important; font-size: .86rem !important; font-weight: 600 !important;
+      padding-left: 1.1rem; padding-right: 1.1rem; transition: all .25s var(--ease) !important; }
+  .stButton > button p, .stDownloadButton > button p, .stFormSubmitButton > button p { font-weight: 600 !important; }
+  .stButton > button:active, .stDownloadButton > button:active { transform: scale(.97); }
+  [data-testid="stBaseButton-secondary"], .stButton > button[kind="secondary"] {
+      background: rgba(0,0,0,.55) !important; border: 1px solid var(--line-2) !important; }
+  [data-testid="stBaseButton-primary"]:hover, .stButton > button[kind="primary"]:hover { transform: translateY(-1px); }
+
+  /* --- Champs --- */
+  [data-baseweb="input"], [data-baseweb="select"] > div, [data-baseweb="textarea"], [data-baseweb="base-input"] {
+      background: rgba(255,255,255,.03) !important; border-color: var(--line-2) !important; border-radius: 14px !important; }
+  [data-testid="stTabs"] [role="tablist"] { gap: 6px; border-bottom: 1px solid var(--line); }
+  [data-testid="stTabs"] button[role="tab"] { border-radius: 999px 999px 0 0; padding: 6px 14px; }
+  [data-testid="stTabs"] button[role="tab"] p { font-family:'Montserrat',sans-serif; font-weight:800; font-style:italic;
+      text-transform:uppercase; letter-spacing:.02em; font-size:.85rem; }
+  [data-baseweb="tab-highlight"] { background: var(--brand) !important; }
+  [data-testid="stProgress"] > div > div > div > div { background: linear-gradient(90deg, #ff002e, #ff4d6d) !important; }
+
+  /* --- Menu latéral : groupes + pilules --- */
+  [data-testid="stSidebar"] { background: rgba(8,8,10,.92) !important; border-right: 1px solid var(--line) !important; }
+  .wrad-nav-group { font-family:'Montserrat',sans-serif; font-size:.62rem; font-weight:700; letter-spacing:.3em;
+      text-transform:uppercase; color:#52525b; margin: 16px 0 4px 6px; }
+  [data-testid="stSidebar"] [class*="st-key-nav_"] .stButton > button, [data-testid="stSidebar"] [class*="st-key-navon_"] .stButton > button { justify-content: flex-start !important; width: 100%; border-radius: 14px !important;
+      background: transparent !important; border: 1px solid transparent !important; box-shadow: none !important;
+      color: #a1a1aa !important; min-height: 2.5rem; padding-left: .8rem !important; }
+  [data-testid="stSidebar"] [class*="st-key-nav_"] .stButton > button p, [data-testid="stSidebar"] [class*="st-key-navon_"] .stButton > button p { font-family:'Montserrat',sans-serif !important; font-weight: 700 !important;
+      text-transform: uppercase; letter-spacing: .06em; font-size: .76rem !important; }
+  [data-testid="stSidebar"] [class*="st-key-nav"] .stButton > button > div { justify-content: flex-start; width: 100%; }
+  [data-testid="stSidebar"] .st-key-nav_cta .stButton > button > div { justify-content: center; }
+  [data-testid="stSidebar"] [class*="st-key-nav_"] .stButton > button:hover { background: rgba(255,255,255,.04) !important; color: #fff !important; transform: none; }
+  [data-testid="stSidebar"] [class*="st-key-navon_"] .stButton > button { background: linear-gradient(90deg, rgba(255,0,46,.18), rgba(255,0,46,.03)) !important;
+      border: 1px solid rgba(255,0,46,.4) !important; color: #fff !important; box-shadow: inset 3px 0 0 var(--brand) !important; }
+  [data-testid="stSidebar"] [class*="st-key-navon_"] .stButton > button [data-testid="stIconMaterial"] { color: var(--brand); }
+  [data-testid="stSidebar"] .st-key-nav_cta .stButton > button { justify-content: center !important; background: var(--brand) !important; color:#fff !important;
+      border-radius: 999px !important; box-shadow: 0 0 26px rgba(255,0,46,.4) !important; margin: 2px 0 6px; }
+  [data-testid="stSidebar"] .st-key-nav_cta .stButton > button p { text-transform: none; letter-spacing: 0; font-family:'Inter',sans-serif !important; font-size:.86rem !important; }
+  [data-testid="stSidebar"] .st-key-nav_cta .stButton > button:hover { background: #e50914 !important; }
+
+  /* --- Agenda --- */
+  .wrad-week { display:grid; grid-template-columns: repeat(7, minmax(0,1fr)); gap:8px; }
+  .wrad-day { background: rgba(255,255,255,.02); border:1px solid var(--line); border-radius:16px; padding:10px; min-height:150px; }
+  .wrad-day.today { border-color: rgba(255,0,46,.55); box-shadow: 0 0 24px rgba(255,0,46,.12); }
+  .wrad-day .d { font-family:'Montserrat',sans-serif; font-weight:900; font-style:italic; text-transform:uppercase;
+      font-size:.78rem; color:#a1a1aa; margin-bottom:8px; display:flex; justify-content:space-between; }
+  .wrad-day.today .d { color:#fff; }
+  .wrad-day .d b { font-size:1.15rem; color:#fff; }
+  .wrad-ev { border-radius:10px; padding:6px 8px; margin-bottom:6px; font-size:.74rem; line-height:1.25; }
+  .wrad-ev .h { font-weight:700; }
+  .wrad-ev.rdv { background: rgba(255,0,46,.13); border-left: 3px solid var(--brand); color:#fff; }
+  .wrad-ev.fait { background: rgba(74,222,128,.09); border-left: 3px solid #4ade80; color:#d4d4d8; }
+  .wrad-ev.pause { background: repeating-linear-gradient(135deg, rgba(255,255,255,.05) 0 6px, rgba(255,255,255,.02) 6px 12px);
+      border-left: 3px solid #71717a; color:#a1a1aa; }
+  @media (max-width: 900px) { .wrad-week { grid-template-columns: 1fr; } .wrad-day { min-height: 0; } }
+
+  /* --- Apparition des pages (effet « motion ») --- */
+  @keyframes wrad-up { from { opacity:0; transform: translateY(16px); filter: blur(4px); }
+                       to { opacity:1; transform:none; filter:none; } }
+  [class*="st-key-page_"] > div > [data-testid="stElementContainer"],
+  [class*="st-key-page_"] > div > [data-testid="stLayoutWrapper"],
+  [class*="st-key-page_"] > [data-testid="stElementContainer"],
+  [class*="st-key-page_"] > [data-testid="stLayoutWrapper"] { animation: wrad-up .6s var(--ease) both; }
+  [class*="st-key-page_"] > :nth-child(2) { animation-delay: .05s; } [class*="st-key-page_"] > :nth-child(3) { animation-delay: .1s; }
+  [class*="st-key-page_"] > :nth-child(4) { animation-delay: .15s; } [class*="st-key-page_"] > :nth-child(5) { animation-delay: .2s; }
+  [class*="st-key-page_"] > :nth-child(6) { animation-delay: .25s; } [class*="st-key-page_"] > :nth-child(n+7) { animation-delay: .3s; }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+  @media (max-width: 640px) { .wrad-h1 { font-size: 1.8rem !important; } }
+</style>
+""", unsafe_allow_html=True)
+
+
+# -----------------------------------------------------------------------------
 # Mot de passe (facultatif mais conseillé : APP_PASSWORD dans les Secrets)
 # -----------------------------------------------------------------------------
 APP_PASSWORD = _secret("APP_PASSWORD")
@@ -2845,7 +2962,14 @@ ss.setdefault("est_status", ("Cotes types à mesurer", "muted"))
 
 CATEGORIES = ["D", "PAD"]
 
-PAGES = ["Tableau de bord", "Estimateur & devis", "Clients", "Rouleaux", "Véhicules", "Réglages"]
+# Menu regroupé par usage (libellé du groupe, [(page, icône)])
+NAV = [
+    ("Pilotage", [("Tableau de bord", ":material/space_dashboard:"), ("Agenda", ":material/calendar_month:")]),
+    ("Ventes", [("Estimateur & devis", ":material/calculate:"), ("Clients", ":material/group:")]),
+    ("Atelier", [("Rouleaux", ":material/layers:"), ("Véhicules", ":material/directions_car:")]),
+    ("Compte", [("Réglages", ":material/settings:")]),
+]
+PAGES = [p for _, items in NAV for p, _ in items]
 
 
 def goto(page: str, **state):
@@ -2882,24 +3006,51 @@ def to_date(iso: str) -> Optional[date]:
         return None
 
 
+DUREES = [30, 60, 90, 120, 150, 180, 240, 300, 480]
+
+
+def duree_txt(m: int) -> str:
+    h, mn = divmod(int(m), 60)
+    return f"{h} h {mn:02d}" if h and mn else (f"{h} h" if h else f"{mn} min")
+
+
+def to_time(hm: str):
+    try:
+        hh, mm = (int(x) for x in str(hm).split(":")[:2])
+        return datetime(2000, 1, 1, hh, mm).time()
+    except (ValueError, TypeError):
+        return None
+
+
+def hm_add(hm: str, minutes: int) -> str:
+    t = to_time(hm)
+    if not t:
+        return ""
+    tot = t.hour * 60 + t.minute + int(minutes)
+    return f"{(tot // 60) % 24:02d}:{tot % 60:02d}"
+
+
 # -----------------------------------------------------------------------------
 # Barre latérale
 # -----------------------------------------------------------------------------
 with st.sidebar:
-    st.image(logo_bytes("blanc"), width=150)
-    st.markdown(f'<div style="color:{ACCENT};font-family:{FONT_TITRE};font-weight:700;letter-spacing:.35em;font-size:.72rem;margin:-6px 0 18px">TINT STUDIO</div>',
-                unsafe_allow_html=True)
+    st.image(logo_bytes("blanc"), width=130)
     if "_goto" in ss:
         ss["page"] = ss.pop("_goto")
-    st.radio("Navigation", PAGES, key="page", label_visibility="collapsed")
-    st.divider()
-    if store.is_cloud:
-        st.markdown(f'<span style="color:{GREEN}">●</span> <span class="wrad-sub">Données sauvegardées sur Supabase</span>',
-                    unsafe_allow_html=True)
-    else:
-        st.markdown(f'<span style="color:{RED}">●</span> <span class="wrad-sub">Mode local : Supabase non configuré</span>',
-                    unsafe_allow_html=True)
-    st.markdown('<div class="wrad-muted" style="margin-top:8px">07 67 60 10 98 · @wradauto</div>', unsafe_allow_html=True)
+    if ss.get("page") not in PAGES:
+        ss["page"] = PAGES[0]
+
+    def _nav(page: str):
+        ss["page"] = page
+        ss["edit_client"] = None
+        ss["edit_roll"] = None
+
+    for i, (groupe, items) in enumerate(NAV):
+        st.markdown(f'<div class="wrad-nav-group">{groupe}</div>', unsafe_allow_html=True)
+        for page, icon in items:
+            on = ss["page"] == page
+            st.button(page, key=f"{'navon' if on else 'nav'}_{PAGES.index(page)}", icon=icon, width="stretch",
+                      on_click=_nav, args=(page,))
 
 if "_flash" in ss:
     m, k = ss.pop("_flash")
@@ -2912,14 +3063,14 @@ if not store.is_cloud:
 
 
 def header(title: str, subtitle: str = ""):
-    """Titre de page façon wrad.fr : majuscules Montserrat, dernier mot en rouge."""
+    """Titre de page façon wrad.fr : majuscules italiques, dernier mot en gris."""
     mots = title.split(" ")
     if len(mots) > 1:
-        titre = " ".join(mots[:-1]) + f' <span class="rouge">{mots[-1]}</span>'
+        titre = " ".join(mots[:-1]) + f' <span class="outline">{mots[-1]}</span>'
     else:
-        titre = f'<span class="rouge">{title}</span>'
-    st.markdown(f'<div class="wrad-eyebrow">Wrad Tint Studio</div><div class="wrad-h1">{titre}</div>'
-                + (f'<div class="wrad-sub" style="margin:0 0 18px">{subtitle}</div>' if subtitle else ""),
+        titre = f'{title}<span class="dot">.</span>'
+    st.markdown(f'<div class="wrad-h1">{titre}</div>'
+                + (f'<div class="wrad-lead">{subtitle}</div>' if subtitle else ""),
                 unsafe_allow_html=True)
 
 
@@ -3014,6 +3165,9 @@ def client_form(cid: str):
             d_devis = b.date_input("Date du devis", to_date(c["dateDevis"]), format="DD/MM/YYYY")
             d_rdv = a.date_input("Date du rendez-vous", to_date(c["dateRdv"]), format="DD/MM/YYYY")
             d_pose = b.date_input("Date de pose", to_date(c["datePose"]), format="DD/MM/YYYY")
+            h_rdv = a.time_input("Heure du rendez-vous", to_time(c["heureRdv"]), step=900)
+            dur_i = DUREES.index(c["dureeRdvMin"]) if c["dureeRdvMin"] in DUREES else DUREES.index(120)
+            dur = b.selectbox("Durée prévue", DUREES, dur_i, format_func=duree_txt)
             avis = st.checkbox("Avis Google / Instagram demandé", c["avisDemande"])
 
             st.markdown("**Paiement**")
@@ -3049,6 +3203,8 @@ def client_form(cid: str):
                         "metrageUtiliseM": round(sum(l["metrageM"] for l in new_lines), 3), "statut": statut,
                         "dateDevis": d_devis.isoformat() if d_devis else "",
                         "dateRdv": d_rdv.isoformat() if d_rdv else "",
+                        "heureRdv": h_rdv.strftime("%H:%M") if h_rdv else "",
+                        "dureeRdvMin": int(dur),
                         "datePose": d_pose.isoformat() if d_pose else "",
                         "avisDemande": bool(avis), "prixFactureTTC": float(prix),
                         "reglement": "" if regl == "—" else regl, "statutPaiement": spay, "notes": notes.strip(),
@@ -3076,100 +3232,112 @@ def client_form(cid: str):
 # =============================================================================
 # PAGE : TABLEAU DE BORD
 # =============================================================================
+STORIES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "videos")
+
+
+def stories_videos() -> List[str]:
+    """Vidéos de stories déposées dans le dossier « videos » du dépôt (mp4 / mov / webm)."""
+    try:
+        return sorted(os.path.join(STORIES_DIR, f) for f in os.listdir(STORIES_DIR)
+                      if f.lower().endswith((".mp4", ".mov", ".webm")))
+    except OSError:
+        return []
+
+
 def page_dashboard():
-    header("Tableau de bord", datetime.now().strftime("Aujourd'hui, %d/%m/%Y"))
-    stt = dashboard_stats(CLIENTS, ROLLS, SETTINGS)          # « À faire » : toujours tous les clients
-    vue = st.columns([1, 3])[0].selectbox("Chiffre d'affaires", ["CA TOTAL", "CA D", "CA PAD"], key="dash_cat",
-                       help="CA TOTAL = clients D + PAD · CA D = seulement les clients D · CA PAD = seulement les clients PAD")
-    cat = {"CA D": "D", "CA PAD": "PAD"}.get(vue)
+    a, b = st.columns([3, 1], vertical_alignment="bottom")
+    with a:
+        header("Tableau de bord")
+    vue = b.segmented_control("Clients", ["Tous", "D", "PAD"], default="Tous", key="dash_vue",
+                              label_visibility="collapsed") or "Tous"
+    cat = None if vue == "Tous" else vue
     sel_clients = [c for c in CLIENTS if c.get("categorie") == cat] if cat else CLIENTS
-    stf = dashboard_stats(sel_clients, ROLLS, SETTINGS)       # chiffres filtrés selon le menu
-    suffix = f" ({cat})" if cat else ""
-    k = st.columns(5)
-    kpi(k[0], "CA du mois" + suffix, eur(stf["ca_mois"]), f"{stf['nb_mois']} pose(s) ce mois-ci")
-    kpi(k[1], vue, eur(stf["ca_total"]), f"panier moyen {eur(stf['panier_moyen'])}", accent=bool(cat))
-    kpi(k[2], "Bénéfice (après film)" + suffix, eur(stf["benef_total"]), "CA − coût du film utilisé",
+    stt = dashboard_stats(CLIENTS, ROLLS, SETTINGS)          # « À faire » : toujours tous les clients
+    stf = dashboard_stats(sel_clients, ROLLS, SETTINGS)       # chiffres filtrés (Tous / D / PAD)
+
+    q = st.columns(3)
+    if q[0].button("Nouveau devis", type="primary", icon=":material/calculate:", width="stretch"):
+        goto("Estimateur & devis")
+        st.rerun()
+    if q[1].button("Nouveau rendez-vous", icon=":material/event:", width="stretch"):
+        rdv_dialog()
+    if q[2].button("Nouveau client", icon=":material/person_add:", width="stretch"):
+        goto("Clients", edit_client="__new__" + new_id("cli"))
+        st.rerun()
+
+    vids = stories_videos()
+    if vids:
+        cols = st.columns(min(4, len(vids)))
+        for col, v in zip(cols, vids[:4]):
+            col.video(v, autoplay=True, muted=True, loop=True)
+
+    k = st.columns(3)
+    kpi(k[0], "Ce mois-ci", eur(stf["ca_mois"]), f"{stf['nb_mois']} pose(s)", accent=True)
+    kpi(k[1], "Bénéfice total", eur(stf["benef_total"]), f"sur {eur(stf['ca_total'])} de CA",
         GREEN if stf["benef_total"] >= 0 else RED)
-    kpi(k[3], "Véhicules posés" + suffix, str(stf["nb_poses"]))
-    sans_cat = sum(1 for c in CLIENTS if is_done(c) and c.get("categorie") not in CATEGORIES)
-    if sans_cat:
-        st.caption(f"⚠️ {sans_cat} pose(s) sans catégorie : comptées dans le CA TOTAL seulement. "
-                   "Ouvrez ces fiches dans « Clients » pour choisir D ou PAD.")
-    tt = stt["taux_transfo"]
-    kpi(k[4], "Transformation", f"{round(tt * 100)} %" if tt is not None else "—", "devis → RDV ou pose")
+    prochain = stt["rdv"][0] if stt["rdv"] else None
+    kpi(k[2], "Prochain rendez-vous",
+        (iso_to_fr(prochain["dateRdv"])[:5] + (f" · {prochain['heureRdv']}" if prochain.get("heureRdv") else ""))
+        if prochain else "—", _esc(prochain["clientNom"]) if prochain else "aucun de prévu")
 
     left, right = st.columns([3, 2])
     with left:
         with st.container(border=True):
             st.markdown("#### À faire")
-
-            def section(title, items, render):
-                st.markdown(f'<div class="wrad-tag">{title}</div>', unsafe_allow_html=True)
+            today = date.today()
+            a_clot = [c for c in CLIENTS if c["statut"] == "RDV fixé"
+                      and (not c.get("dateRdv") or (to_date(c["dateRdv"]) or today) < today)]
+            sections = [
+                ("RENDEZ-VOUS PASSÉS À CLÔTURER", a_clot,
+                 lambda c: (c, iso_to_fr(c.get("dateRdv", ""))[:5] or "—", AMBER)),
+                ("RENDEZ-VOUS À VENIR", stt["rdv"],
+                 lambda c: (c, iso_to_fr(c["dateRdv"])[:5] + (f' · {c["heureRdv"]}' if c.get("heureRdv") else ""), BLUE)),
+                ("DEVIS À RELANCER", stt["a_relancer"], lambda t: (t[0], f"il y a {t[1]} j", AMBER)),
+                ("À ENCAISSER", stt["a_encaisser"], lambda c: (c, eur(c["prixFactureTTC"]), RED)),
+                ("AVIS À DEMANDER", stt["avis"], lambda c: (c, iso_to_fr(c.get("datePose", ""))[:5], TEXT_2)),
+            ]
+            if not any(items for _, items, _ in sections):
+                st.markdown('<div class="wrad-muted">Tout est à jour.</div>', unsafe_allow_html=True)
+            for title, items, render in sections:
                 if not items:
-                    st.markdown('<div class="wrad-muted">Rien pour le moment</div>', unsafe_allow_html=True)
-                    return
-                for it in items[:6]:
+                    continue
+                st.markdown(f'<div class="wrad-tag">{title} · {len(items)}</div>', unsafe_allow_html=True)
+                for it in items[:4]:
                     c, right_txt, color = render(it)
-                    a, b = st.columns([5, 1], vertical_alignment="center")
-                    a.markdown(f'<div class="wrad-row"><span>{c["clientNom"]} · {c["vehicule"]}</span>'
+                    x, y = st.columns([5, 1], vertical_alignment="center")
+                    x.markdown(f'<div class="wrad-row"><span>{_esc(c["clientNom"])} · {_esc(c["vehicule"])}</span>'
                                f'<span style="color:{color};font-weight:600">{right_txt}</span></div>',
                                unsafe_allow_html=True)
-                    if b.button("Ouvrir", key=f"open_{title[:6]}_{c['id']}", width="stretch"):
+                    if y.button("Ouvrir", key=f"open_{title[:6]}_{c['id']}", width="stretch"):
                         goto("Clients", edit_client=c["id"])
                         st.rerun()
-                if len(items) > 6:
-                    st.markdown(f'<div class="wrad-muted">+ {len(items) - 6} autre(s)</div>', unsafe_allow_html=True)
-
-            section("RENDEZ-VOUS À VENIR", stt["rdv"], lambda c: (c, iso_to_fr(c["dateRdv"]), BLUE))
-            section(f"DEVIS À RELANCER (≥ {SETTINGS['delai_relance_jours']} JOURS)", stt["a_relancer"],
-                    lambda t: (t[0], f"il y a {t[1]} j", AMBER))
-            section("PAIEMENTS À ENCAISSER", stt["a_encaisser"],
-                    lambda c: (c, f"{c['statutPaiement']} · {eur(c['prixFactureTTC'])}", RED))
-            section("AVIS À DEMANDER", stt["avis"], lambda c: (c, iso_to_fr(c.get("datePose", "")), TEXT_2))
+                if len(items) > 4:
+                    st.markdown(f'<div class="wrad-muted">+ {len(items) - 4} autre(s)</div>', unsafe_allow_html=True)
 
     with right:
         gs = global_roll_stats(ROLLS, CLIENTS)
         with st.container(border=True):
-            st.markdown("#### Rouleaux en cours")
+            st.markdown("#### Rouleaux")
             active = [r for r in ROLLS if r["statut"] == "En cours"]
             if not active:
-                st.markdown('<div class="wrad-muted">Aucun rouleau en cours. Ajoutez vos achats dans « Rouleaux ».</div>',
-                            unsafe_allow_html=True)
+                st.markdown('<div class="wrad-muted">Aucun rouleau en cours.</div>', unsafe_allow_html=True)
             for r in active:
                 s = gs["par_rouleau"][r["id"]]
-                st.markdown(f"**{roll_title(r)}** <span class='wrad-sub' style='float:right'>{num(s['metres_restants'], 1)} m restants</span>",
-                            unsafe_allow_html=True)
-                st.progress(s["pct"])
-                sub = f"{s['nb_vehicules']} véhicule(s)"
-                if s["vehicules_restants"] is not None:
-                    sub += f" · ≈ {s['vehicules_restants']} encore possible(s)"
-                st.markdown(f'<div class="wrad-muted" style="margin:-8px 0 10px">{sub}</div>', unsafe_allow_html=True)
-            if gs["moyenne_vehicules"] is not None:
-                st.caption(f"Moyenne : {num(gs['moyenne_vehicules'], 1)} véhicules / rouleau ({gs['moyenne_label']})")
+                st.progress(s["pct"], text=f"**{roll_title(r)}** · {num(s['metres_restants'], 1)} m restants")
         with st.container(border=True):
-            st.markdown("#### D'où viennent vos clients")
-            if not stt["sources"]:
-                st.markdown('<div class="wrad-muted">Renseignez la « source » dans les fiches clients.</div>',
-                            unsafe_allow_html=True)
-            total = sum(n for _, n in stt["sources"]) or 1
-            for src, n in stt["sources"]:
-                st.markdown(f"{src} <span class='wrad-sub' style='float:right'>{n} ({round(n / total * 100)} %)</span>",
-                            unsafe_allow_html=True)
-                st.progress(n / total)
+            st.markdown("#### 6 derniers mois")
+            import altair as alt
+            df = pd.DataFrame(stf["ca_par_mois"], columns=["Mois", "CA"])
+            df["Actuel"] = range(len(df))
+            df["Actuel"] = df["Actuel"] == len(df) - 1
+            chart = alt.Chart(df).mark_bar(cornerRadiusTopLeft=6, cornerRadiusTopRight=6).encode(
+                x=alt.X("Mois:N", sort=list(df["Mois"]), title=None, axis=alt.Axis(labelAngle=0, domain=False, ticks=False)),
+                y=alt.Y("CA:Q", title=None, axis=alt.Axis(grid=False, labels=False, domain=False, ticks=False)),
+                color=alt.condition("datum.Actuel", alt.value(ACCENT), alt.value("#3f3f46")),
+                tooltip=[alt.Tooltip("Mois:N"), alt.Tooltip("CA:Q", format=".2f")],
+            ).properties(height=160).configure_view(strokeWidth=0)
+            st.altair_chart(chart, width="stretch")
 
-    with st.container(border=True):
-        st.markdown(f"#### Chiffre d'affaires — 6 derniers mois{suffix}")
-        import altair as alt
-        df = pd.DataFrame(stf["ca_par_mois"], columns=["Mois", "CA"])
-        df["ordre"] = range(len(df))
-        df["Actuel"] = df["ordre"] == len(df) - 1
-        chart = alt.Chart(df).mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4).encode(
-            x=alt.X("Mois:N", sort=list(df["Mois"]), title=None, axis=alt.Axis(labelAngle=0)),
-            y=alt.Y("CA:Q", title="€"),
-            color=alt.condition("datum.Actuel", alt.value(ACCENT), alt.value("#3f3f46")),
-            tooltip=[alt.Tooltip("Mois:N"), alt.Tooltip("CA:Q", format=".2f")],
-        ).properties(height=220)
-        st.altair_chart(chart, width="stretch")
 
 
 # =============================================================================
@@ -3264,7 +3432,7 @@ def vitres_editor(vitres: List[Dict[str, Any]], key: str, with_inclus: bool) -> 
 
 
 def page_estimator():
-    header("Estimateur & devis", "Métrage, plan de coupe et prix conseillé par pack")
+    header("Estimateur & devis")
 
     with st.container(border=True):
         a, b, c, d, e = st.columns([2, 2, 1, 1.2, 1.6], vertical_alignment="bottom")
@@ -3325,9 +3493,6 @@ def page_estimator():
             ss.setdefault(f"est_prix_{z}", 8.04)
         if "est_coeff" not in ss:
             ss["est_coeff"] = float(SETTINGS["coeff_prix"])
-        st.markdown("**Rouleaux utilisés** <span class='wrad-sub'>· un rouleau pour l'arrière, un pour l'avant "
-                    "(ex : 5 % à l'arrière, 70 % à l'avant) — choisissez le même si c'est le même film</span>",
-                    unsafe_allow_html=True)
         zones_ui = {}
         for z, titre in (("ar", "Rouleau 3/4 arrière"), ("av", "Rouleau vitres avant")):
             a, b, c = st.columns([3, 1, 1])
@@ -3498,13 +3663,13 @@ def client_dialog(cid: str):
 
 
 def page_clients():
-    header("Clients", "Toutes vos prestations, devis et prospects — « Ouvrir » pour voir ou modifier une fiche")
+    header("Clients")
     a, b, c = st.columns([3, 1.3, 1.3], vertical_alignment="bottom")
     q = a.text_input("Rechercher", placeholder="Nom, véhicule, téléphone, immatriculation…", label_visibility="collapsed")
     if b.button("＋ Nouveau client", type="primary", width="stretch"):
         ss["edit_client"] = "__new__" + new_id("cli")
         st.rerun()
-    c.download_button("Exporter les recettes (Excel)", livre_recettes_xlsx(CLIENTS, ROLLS),
+    c.download_button("Export Excel",  livre_recettes_xlsx(CLIENTS, ROLLS),
                       f"Wrad_recettes_{date.today().isoformat()}.xlsx",
                       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", width="stretch")
     a, b = st.columns([4, 1], vertical_alignment="bottom")
@@ -3535,13 +3700,11 @@ def page_clients():
     limit = ss.get("cli_limit", 40)
     for c in rows[:limit]:
         d_aff = iso_to_fr(c.get("datePose") or c.get("dateRdv") or c.get("dateDevis") or "")
-        cat = c.get("categorie") or "—"
-        cat_html = (f'<span class="wrad-pill" style="color:{TEXT};background:{SURFACE_2};border:1px solid {BORDER}">{cat}</span>')
+        cat = c.get("categorie")
+        cat_html = (f'<span class="wrad-pill" style="color:{TEXT};background:{SURFACE_2};border:1px solid {BORDER}">{cat}</span>'
+                    if cat else "")
         if c.get("lieuPose") == LIEU_DOMICILE:
-            cat_html += (f' <span class="wrad-pill" style="color:{BLUE};background:#0f1e32">Domicile'
-                         f'{" · " + eur(client_frais(c)) if client_frais(c) else ""}</span>')
-        else:
-            cat_html += f' <span class="wrad-pill" style="color:{TEXT_2};background:#24242a">Garage</span>' 
+            cat_html += f' <span class="wrad-pill" style="color:{BLUE};background:#0f1e32">Domicile</span>' 
         regl = (c["statutPaiement"] if c["statut"] == "Posé" and c["statutPaiement"] != "Payé" else (c["reglement"] or ""))
         regl_html = f' · <span style="color:{AMBER if regl in ("À encaisser", "Acompte versé") else TEXT_3}">{regl}</span>' if regl else ""
         x, y = st.columns([6, 1], vertical_alignment="center")
@@ -3558,6 +3721,261 @@ def page_clients():
         if st.button(f"Afficher plus ({len(rows) - limit} restantes)"):
             ss["cli_limit"] = limit + 40
             st.rerun()
+
+
+# =============================================================================
+# PAGE : AGENDA (rendez-vous, poses faites, pauses)
+# =============================================================================
+JOURS = ["Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche"]
+JOURS_COURTS = ["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"]
+MOTIFS_PAUSE = ["Pause", "Repas", "Congés", "Rendez-vous perso", "Fournisseur", "Autre"]
+
+
+def _esc(x: Any) -> str:
+    import html
+    return html.escape(str(x or ""))
+
+
+def agenda_pauses() -> List[Dict[str, Any]]:
+    out = []
+    for p in SETTINGS.get("agenda_pauses") or []:
+        if isinstance(p, dict) and p.get("date"):
+            out.append({"id": p.get("id") or new_id("pau"), "date": p["date"], "debut": p.get("debut", ""),
+                        "fin": p.get("fin", ""), "motif": p.get("motif", "Pause"), "journee": bool(p.get("journee"))})
+    return sorted(out, key=lambda p: (p["date"], p["debut"] or "00:00"))
+
+
+def save_pauses(pauses: List[Dict[str, Any]], msg: str) -> bool:
+    return save("settings", {**SETTINGS, "id": "settings", "agenda_pauses": pauses}, msg)
+
+
+def agenda_events(day: date) -> List[Dict[str, Any]]:
+    """Événements d'un jour : rendez-vous à venir / faits et pauses, triés par heure."""
+    iso, evs = day.isoformat(), []
+    for c in CLIENTS:
+        if c["statut"] == "RDV fixé" and c.get("dateRdv") == iso:
+            kind = "rdv"
+        elif c["statut"] == "Posé" and (c.get("datePose") or c.get("dateRdv")) == iso:
+            kind = "fait"
+        else:
+            continue
+        h = c.get("heureRdv") if (c.get("dateRdv") == iso) else ""
+        evs.append({"kind": kind, "h": h or "", "fin": hm_add(h, c["dureeRdvMin"]) if h else "",
+                    "titre": c["clientNom"], "sous": f'{c["vehicule"]} · {c["pack"]}', "client": c})
+    for p in agenda_pauses():
+        if p["date"] == iso:
+            evs.append({"kind": "pause", "h": "" if p["journee"] else p["debut"], "fin": "" if p["journee"] else p["fin"],
+                        "titre": p["motif"], "sous": "Toute la journée" if p["journee"] else "", "pause": p})
+    return sorted(evs, key=lambda e: e["h"] or ("00:00" if e["kind"] == "pause" else "99:99"))
+
+
+def mark_done(c: Dict[str, Any]) -> bool:
+    c2 = dict(c)
+    d = to_date(c.get("dateRdv")) or date.today()
+    c2.update({"statut": "Posé", "datePose": min(d, date.today()).isoformat()})
+    return save("clients", c2, f"{c['clientNom']} : rendez-vous fait ✓ — pensez au paiement et au métrage")
+
+
+try:
+    _rdv_deco = st.dialog("Nouveau rendez-vous", width="large")
+    _pause_deco = st.dialog("Ajouter une pause", width="small")
+except TypeError:
+    _rdv_deco = _pause_deco = st.dialog("Agenda")
+
+
+@_rdv_deco
+def rdv_dialog(day: Optional[date] = None):
+    cands = sorted([c for c in CLIENTS if c["statut"] in ("Prospect", "Devis envoyé", "RDV fixé")],
+                   key=lambda c: c["clientNom"].lower())
+    opts = ["__new__"] + [c["id"] for c in cands]
+    by_id = {c["id"]: c for c in cands}
+    sel = st.selectbox("Client", opts, format_func=lambda i: "＋ Nouveau client" if i == "__new__"
+                       else f'{by_id[i]["clientNom"]} · {by_id[i]["vehicule"]} ({by_id[i]["statut"]})')
+    nom = tel = veh = ""
+    if sel == "__new__":
+        a, b, c = st.columns(3)
+        nom = a.text_input("Nom *")
+        tel = b.text_input("Téléphone")
+        veh = c.text_input("Véhicule *", placeholder="Ex : Golf 4 noire")
+    base = by_id.get(sel, {})
+    a, b, c = st.columns(3)
+    d = a.date_input("Date *", day or to_date(base.get("dateRdv", "")) or date.today(), format="DD/MM/YYYY")
+    h = b.time_input("Heure *", to_time(base.get("heureRdv", "")) or datetime(2000, 1, 1, 9, 0).time(), step=900)
+    dur = c.selectbox("Durée", DUREES, DUREES.index(base.get("dureeRdvMin", 120)) if base.get("dureeRdvMin", 120) in DUREES
+                      else 3, format_func=duree_txt)
+    a, b = st.columns(2)
+    packs = PRESTATIONS
+    pack = a.selectbox("Prestation", packs, idx_of(packs, base.get("pack", PRESTATIONS[0])))
+    lieu = b.radio("Lieu", LIEUX, idx_of(LIEUX, base.get("lieuPose", LIEU_GARAGE)), horizontal=True,
+                   format_func=lambda k: LIEUX_LABELS[k])
+    # Chevauchement avec un autre rendez-vous ou une pause
+    debut, fin = h.strftime("%H:%M"), hm_add(h.strftime("%H:%M"), dur)
+    conflits = [e for e in agenda_events(d) if e["kind"] != "fait" and e.get("client", {}).get("id") != sel
+                and (not e["h"] or (e["h"] < fin and (e["fin"] or "23:59") > debut))]
+    for e in conflits:
+        st.warning(f'Déjà prévu ce jour-là : {e["titre"]} {("de " + e["h"] + " à " + e["fin"]) if e["h"] else "(toute la journée)"}')
+    if st.button("Enregistrer le rendez-vous", type="primary", width="stretch"):
+        if sel == "__new__" and (not nom.strip() or not veh.strip()):
+            st.error("Le nom et le véhicule sont obligatoires.")
+            return
+        cl = dict(base) if base else normalize_client({
+            "clientNom": nom.strip(), "telephone": tel.strip(), "vehicule": veh.strip(), "categorie": "D",
+            "statutPaiement": "À encaisser", "dateDevis": ""})
+        cl.update({"statut": "RDV fixé", "dateRdv": d.isoformat(), "heureRdv": debut, "dureeRdvMin": int(dur),
+                   "pack": pack, "lieuPose": lieu, "datePose": ""})
+        if save("clients", normalize_client(cl), f"Rendez-vous de {cl['clientNom']} le {d.strftime('%d/%m')} à {debut} ✓"):
+            st.rerun()
+
+
+@_pause_deco
+def pause_dialog(day: Optional[date] = None):
+    d = st.date_input("Date", day or date.today(), format="DD/MM/YYYY")
+    motif = st.selectbox("Motif", MOTIFS_PAUSE)
+    journee = st.checkbox("Toute la journée", motif == "Congés")
+    a, b = st.columns(2)
+    h1 = a.time_input("De", datetime(2000, 1, 1, 12, 0).time(), step=900, disabled=journee)
+    h2 = b.time_input("À", datetime(2000, 1, 1, 13, 30).time(), step=900, disabled=journee)
+    jours = st.number_input("Répéter sur plusieurs jours (ex : congés)", 1, 60, 1)
+    if st.button("Ajouter", type="primary", width="stretch"):
+        if not journee and h2 <= h1:
+            st.error("L'heure de fin doit être après l'heure de début.")
+            return
+        news = [{"id": new_id("pau"), "date": (d + timedelta(days=i)).isoformat(), "motif": motif, "journee": journee,
+                 "debut": "" if journee else h1.strftime("%H:%M"), "fin": "" if journee else h2.strftime("%H:%M")}
+                for i in range(int(jours))]
+        if save_pauses(agenda_pauses() + news, f"{motif} ajouté(e) à l'agenda ✓"):
+            st.rerun()
+
+
+def _ev_html(e: Dict[str, Any]) -> str:
+    heure = f'{e["h"]}–{e["fin"]}' if e["h"] and e["fin"] else (e["h"] or "")
+    return (f'<div class="wrad-ev {e["kind"]}"><div class="h">{_esc(heure)} {_esc(e["titre"])}</div>'
+            + (f'<div>{_esc(e["sous"])}</div>' if e["sous"] else "") + "</div>")
+
+
+def page_agenda():
+    header("Agenda")
+    today = date.today()
+    if ss.get("edit_client"):
+        cid = ss["edit_client"]
+        client_dialog(cid.replace("__new__", "") if cid.startswith("__new__") else cid)
+
+    a, b, _ = st.columns([1.3, 1.3, 3])
+    if a.button("Nouveau rendez-vous", type="primary", icon=":material/event:", width="stretch"):
+        rdv_dialog()
+    if b.button("Ajouter une pause", icon=":material/coffee:", width="stretch"):
+        pause_dialog()
+
+    a_venir = sorted([c for c in CLIENTS if c["statut"] == "RDV fixé" and c.get("dateRdv")
+                      and (to_date(c["dateRdv"]) or today) >= today],
+                     key=lambda c: (c["dateRdv"], c.get("heureRdv") or "99:99"))
+    a_cloturer = sorted([c for c in CLIENTS if c["statut"] == "RDV fixé"
+                         and (not c.get("dateRdv") or (to_date(c["dateRdv"]) or today) < today)],
+                        key=lambda c: c.get("dateRdv") or "")
+    faits = sorted([c for c in CLIENTS if c["statut"] == "Posé"], key=lambda c: c.get("datePose") or "", reverse=True)
+    lundi = today - timedelta(days=today.weekday())
+    t_sem, t_ven, t_clo, t_fait, t_pau = st.tabs(["Semaine", f"À venir ({len(a_venir)})",
+                                                   f"À clôturer ({len(a_cloturer)})" if a_cloturer else "À clôturer",
+                                                   "Faits", "Pauses"])
+    with t_sem:
+        ss.setdefault("ag_week", 0)
+        a, b, c, d = st.columns([1, 1, 1, 3], vertical_alignment="center")
+        if a.button("Précédente", icon=":material/chevron_left:", width="stretch"):
+            ss["ag_week"] -= 1
+            st.rerun()
+        if b.button("Cette semaine", width="stretch"):
+            ss["ag_week"] = 0
+            st.rerun()
+        if c.button("Suivante", icon=":material/chevron_right:", width="stretch"):
+            ss["ag_week"] += 1
+            st.rerun()
+        start = lundi + timedelta(weeks=ss["ag_week"])
+        end = start + timedelta(days=6)
+        d.markdown(f'<div class="wrad-sub" style="text-align:right">Semaine du <b>{start.strftime("%d/%m")}</b> '
+                   f'au <b>{end.strftime("%d/%m/%Y")}</b></div>', unsafe_allow_html=True)
+        cells = []
+        for i in range(7):
+            day = start + timedelta(days=i)
+            evs = agenda_events(day)
+            body = "".join(_ev_html(e) for e in evs) or '<div class="wrad-muted" style="font-size:.75rem">Libre</div>'
+            cells.append(f'<div class="wrad-day{" today" if day == today else ""}"><div class="d">'
+                         f'<span>{JOURS_COURTS[i]}</span><b>{day.day:02d}</b></div>{body}</div>')
+        st.markdown(f'<div class="wrad-week">{"".join(cells)}</div>', unsafe_allow_html=True)
+        st.caption("Rouge : à venir · Vert : fait · Gris : pause")
+
+    with t_ven:
+        if not a_venir:
+            st.info("Aucun rendez-vous à venir. Cliquez sur « Nouveau rendez-vous ».")
+        jour_prec = None
+        for c in a_venir:
+            dd = to_date(c["dateRdv"])
+            if c["dateRdv"] != jour_prec:
+                jour_prec = c["dateRdv"]
+                lib = "Aujourd'hui" if dd == today else ("Demain" if dd == today + timedelta(days=1)
+                                                         else f"{JOURS[dd.weekday()]} {dd.strftime('%d/%m')}")
+                st.markdown(f'<div class="wrad-tag">{lib.upper()}</div>', unsafe_allow_html=True)
+            h = c.get("heureRdv")
+            x, y, z = st.columns([6, 1, 1], vertical_alignment="center")
+            lieu = "À domicile" if c.get("lieuPose") == LIEU_DOMICILE else "Garage"
+            x.markdown(f'<div class="wrad-row"><span><b>{_esc(h + " – " + hm_add(h, c["dureeRdvMin"]) if h else "Heure à définir")}</b>'
+                       f' · {_esc(c["clientNom"])} · {_esc(c["vehicule"])}<br><span class="wrad-muted">{_esc(c["pack"])} · {lieu}'
+                       f'{(" · " + _esc(c["telephone"])) if c.get("telephone") else ""}</span></span>'
+                       f'<span>{pill(c["statut"])}</span></div>', unsafe_allow_html=True)
+            if y.button("Ouvrir", key=f"ag_o_{c['id']}", width="stretch"):
+                ss["edit_client"] = c["id"]
+                st.rerun()
+            if z.button("Fait", key=f"ag_f_{c['id']}", icon=":material/check:", width="stretch"):
+                if mark_done(c):
+                    st.rerun()
+
+    with t_clo:
+        if not a_cloturer:
+            st.success("Tout est à jour : aucun rendez-vous passé en attente.")
+        else:
+            st.caption("Ces rendez-vous sont passés : indiquez s'ils ont été faits (la fiche passe en « Posé ») ou perdus.")
+        for c in a_cloturer:
+            x, y, z, w = st.columns([5, 1, 1, 1], vertical_alignment="center")
+            x.markdown(f'<div class="wrad-row"><span><b>{_esc(c["clientNom"])}</b> · {_esc(c["vehicule"])}<br>'
+                       f'<span class="wrad-muted">{iso_to_fr(c.get("dateRdv", "")) or "Date inconnue"} '
+                       f'{_esc(c.get("heureRdv", ""))} · {_esc(c["pack"])}</span></span></div>', unsafe_allow_html=True)
+            if y.button("Fait", key=f"ag_cf_{c['id']}", type="primary", icon=":material/check:", width="stretch"):
+                if mark_done(c):
+                    st.rerun()
+            if z.button("Perdu", key=f"ag_cp_{c['id']}", width="stretch"):
+                if save("clients", {**c, "statut": "Perdu"}, f"{c['clientNom']} : marqué perdu"):
+                    st.rerun()
+            if w.button("Ouvrir", key=f"ag_co_{c['id']}", width="stretch"):
+                ss["edit_client"] = c["id"]
+                st.rerun()
+
+    with t_fait:
+        if not faits:
+            st.info("Aucune pose enregistrée pour l'instant.")
+        for c in faits[:30]:
+            x, y = st.columns([7, 1], vertical_alignment="center")
+            x.markdown(f'<div class="wrad-row"><span><b>{_esc(c["clientNom"])}</b> · {_esc(c["vehicule"])}<br>'
+                       f'<span class="wrad-muted">{iso_to_fr(c.get("datePose", ""))} · {_esc(c["pack"])}</span></span>'
+                       f'<span style="display:flex;gap:8px;align-items:center">{pill(c["statut"])} '
+                       f'<b>{eur(c["prixFactureTTC"])}</b></span></div>', unsafe_allow_html=True)
+            if y.button("Ouvrir", key=f"ag_fo_{c['id']}", width="stretch"):
+                ss["edit_client"] = c["id"]
+                st.rerun()
+        if len(faits) > 30:
+            st.caption(f"+ {len(faits) - 30} autres dans « Clients ».")
+
+    with t_pau:
+        pauses = [p for p in agenda_pauses() if p["date"] >= today.isoformat()]
+        if not pauses:
+            st.info("Aucune pause à venir. Ajoutez vos pauses, repas ou congés avec « Ajouter une pause ».")
+        for p in pauses:
+            dd = to_date(p["date"])
+            x, y = st.columns([7, 1], vertical_alignment="center")
+            quand = "Toute la journée" if p["journee"] else f'{p["debut"]} – {p["fin"]}'
+            x.markdown(f'<div class="wrad-row"><span><b>{_esc(p["motif"])}</b> · {JOURS[dd.weekday()]} {dd.strftime("%d/%m/%Y")}'
+                       f'</span><span class="wrad-sub">{quand}</span></div>', unsafe_allow_html=True)
+            if y.button("Suppr.", key=f"ag_pd_{p['id']}", width="stretch"):
+                if save_pauses([q for q in agenda_pauses() if q["id"] != p["id"]], "Pause supprimée"):
+                    st.rerun()
 
 
 # =============================================================================
@@ -3580,8 +3998,9 @@ def roll_form(rid: str):
             px = a.number_input("Prix d'achat TTC (€)", 0.0, 10000.0, float(r["prix_achat_ttc"]), 1.0, format="%.2f")
             da = b.date_input("Date d'achat", to_date(r["date_achat"]) or date.today(), format="DD/MM/YYYY")
             four = a.text_input("Fournisseur", r["fournisseur"])
-            stat = b.selectbox("Statut", ["En cours", "Terminé"], idx_of(["En cours", "Terminé"], r["statut"]))
-            df_ = b.date_input("Date de fin (si terminé)", to_date(r["date_fin"]), format="DD/MM/YYYY")
+            stat = b.selectbox("Statut", ["En cours", "Terminé"], idx_of(["En cours", "Terminé"], r["statut"]),
+                               format_func=lambda x: "Archivé (rouleau fini)" if x == "Terminé" else x)
+            df_ = b.date_input("Date de fin (si archivé)", to_date(r["date_fin"]), format="DD/MM/YYYY")
             notes = a.text_input("Notes", r["notes"])
             c1, c2 = st.columns(2)
             ok = c1.form_submit_button("Enregistrer", type="primary", width="stretch")
@@ -3601,19 +4020,15 @@ def roll_form(rid: str):
 
 
 def page_rolls():
-    header("Rouleaux", "Vos achats de film, leur coût réel et leur rendement")
+    header("Rouleaux")
     if st.button("＋ Rouleau acheté", type="primary"):
         ss["edit_roll"] = new_id("rlx")
         st.rerun()
     gs = global_roll_stats(ROLLS, CLIENTS)
-    k = st.columns(5)
-    kpi(k[0], "Véhicules / rouleau", num(gs["moyenne_vehicules"], 1) if gs["moyenne_vehicules"] is not None else "—",
-        gs["moyenne_label"])
-    kpi(k[1], "Métrage moyen / véhicule", f"{num(gs['metrage_moyen'])} m" if gs["metrage_moyen"] is not None else "—",
-        "poses liées à un rouleau")
-    kpi(k[2], "Coût film / véhicule", eur(gs["cout_moyen_vehicule"]), "prix du rouleau / véhicules")
-    kpi(k[3], "Prix moyen du mètre", eur(gs["prix_m_moyen"]), "tous achats confondus")
-    kpi(k[4], "Dépenses en film", eur(gs["depenses"]), f"{len(ROLLS)} rouleau(x) acheté(s)")
+    k = st.columns(3)
+    kpi(k[0], "Véhicules / rouleau", num(gs["moyenne_vehicules"], 1) if gs["moyenne_vehicules"] is not None else "—")
+    kpi(k[1], "Coût film / véhicule", eur(gs["cout_moyen_vehicule"]))
+    kpi(k[2], "Dépenses en film", eur(gs["depenses"]))
 
     if ss["edit_roll"]:
         roll_form(ss["edit_roll"])
@@ -3623,48 +4038,61 @@ def page_rolls():
                 "vous saurez combien de véhicules vous faites par rouleau et ce que coûte réellement le film par voiture.")
         return
     ordered = sorted(ROLLS, key=lambda r: r.get("date_achat") or "", reverse=True)
-    ordered.sort(key=lambda r: r["statut"] != "En cours")
-    for r in ordered:
-        s = gs["par_rouleau"][r["id"]]
-        with st.container(border=True):
-            a, b = st.columns([3, 2], vertical_alignment="center")
-            a.markdown(f"#### {roll_title(r)} &nbsp; {pill(r['statut'])}", unsafe_allow_html=True)
-            info = f"Acheté le {iso_to_fr(r['date_achat']) or '—'}"
-            if r.get("fournisseur"):
-                info += f" chez {r['fournisseur']}"
-            info += f" · {r['laize_cm']:.0f} cm × {r['longueur_m']:g} m · {eur(r['prix_achat_ttc'])} ({eur(s['cout_m'])}/m)"
-            if r["statut"] == "Terminé" and r.get("date_fin"):
-                info += f" · terminé le {iso_to_fr(r['date_fin'])}"
-            a.markdown(f'<div class="wrad-sub" style="margin-top:-8px">{info}</div>', unsafe_allow_html=True)
-            b1, b2, b3 = b.columns(3)
-            if b1.button("Terminé" if r["statut"] == "En cours" else "Rouvrir", key=f"tg_{r['id']}", width="stretch"):
-                r2 = dict(r)
-                if r["statut"] == "En cours":
-                    r2.update({"statut": "Terminé", "date_fin": today_iso()})
-                else:
-                    r2.update({"statut": "En cours", "date_fin": ""})
-                if save("rouleaux", r2, "Statut du rouleau mis à jour"):
-                    st.rerun()
-            if b2.button("Modifier", key=f"ed_{r['id']}", width="stretch"):
-                ss["edit_roll"] = r["id"]
-                st.rerun()
-            with b3.popover("Suppr.", width="stretch"):
-                n = sum(1 for c in CLIENTS if r["id"] in client_roll_ids(c))
-                st.write(f"Supprimer **{roll_title(r)}** ?" + (f" {n} fiche(s) y sont liées." if n else ""))
-                if st.button("Oui, supprimer", key=f"dl_{r['id']}", type="primary"):
-                    if remove("rouleaux", r["id"]):
-                        st.rerun()
-            st.progress(s["pct"], text=f"{num(s['metres_utilises'], 1)} m utilisés · {num(s['metres_restants'], 1)} m restants")
-            m1, m2, m3 = st.columns(3)
-            kpi(m1, "Véhicules posés", str(s["nb_vehicules"]))
-            kpi(m2, "Coût film / véhicule", eur(s["cout_reel_par_vehicule"]),
-                "estimé (rouleau en cours)" if r["statut"] == "En cours" else "réel (rouleau terminé)")
+    en_cours = [r for r in ordered if r["statut"] == "En cours"]
+    archives = sorted([r for r in ordered if r["statut"] != "En cours"],
+                      key=lambda r: r.get("date_fin") or r.get("date_achat") or "", reverse=True)
+    t1, t2 = st.tabs([f"En cours ({len(en_cours)})", f"Archivés ({len(archives)})"])
+    with t1:
+        if not en_cours:
+            st.info("Aucun rouleau en cours. Ajoutez un achat avec « ＋ Rouleau acheté » ou réactivez un rouleau archivé.")
+        for r in en_cours:
+            roll_card(r, gs)
+    with t2:
+        if not archives:
+            st.info("Aucun rouleau archivé. Quand un rouleau est fini, cliquez sur « Archiver » : "
+                    "il passe ici avec son bilan réel (coût par véhicule, CA − prix du rouleau).")
+        for r in archives:
+            roll_card(r, gs)
+
+
+def roll_card(r: Dict[str, Any], gs: Dict[str, Any]):
+    s = gs["par_rouleau"][r["id"]]
+    with st.container(border=True):
+        a, b = st.columns([3, 2], vertical_alignment="center")
+        a.markdown(f"#### {roll_title(r)}", unsafe_allow_html=True)
+        info = (f"{r['laize_cm']:.0f} cm × {r['longueur_m']:g} m · {eur(s['cout_m'])}/m · "
+                f"acheté le {iso_to_fr(r['date_achat']) or '—'}")
+        if r["statut"] == "Terminé" and r.get("date_fin"):
+            info += f" · archivé le {iso_to_fr(r['date_fin'])}"
+        a.markdown(f'<div class="wrad-sub" style="margin-top:-8px">{info}</div>', unsafe_allow_html=True)
+        b1, b2, b3 = b.columns(3)
+        if b1.button("Archiver" if r["statut"] == "En cours" else "Réactiver", key=f"tg_{r['id']}", width="stretch",
+                     help="Archiver = rouleau fini : il passe dans l'onglet « Archivés »" if r["statut"] == "En cours"
+                     else "Remettre ce rouleau dans « En cours »"):
+            r2 = dict(r)
             if r["statut"] == "En cours":
-                kpi(m3, "Encore possibles", f"≈ {s['vehicules_restants']}" if s["vehicules_restants"] is not None else "—",
-                    "véhicules avec le reste")
+                r2.update({"statut": "Terminé", "date_fin": today_iso()})
             else:
-                kpi(m3, "CA − prix du rouleau", eur(s["resultat"], signed=True), "",
-                    GREEN if s["resultat"] >= 0 else RED)
+                r2.update({"statut": "En cours", "date_fin": ""})
+            if save("rouleaux", r2, "Rouleau archivé ✓" if r2["statut"] == "Terminé" else "Rouleau réactivé ✓"):
+                st.rerun()
+        if b2.button("Modifier", key=f"ed_{r['id']}", width="stretch"):
+            ss["edit_roll"] = r["id"]
+            st.rerun()
+        with b3.popover("Suppr.", width="stretch"):
+            n = sum(1 for c in CLIENTS if r["id"] in client_roll_ids(c))
+            st.write(f"Supprimer **{roll_title(r)}** ?" + (f" {n} fiche(s) y sont liées." if n else ""))
+            if st.button("Oui, supprimer", key=f"dl_{r['id']}", type="primary"):
+                if remove("rouleaux", r["id"]):
+                    st.rerun()
+        st.progress(s["pct"], text=f"{num(s['metres_utilises'], 1)} m utilisés · {num(s['metres_restants'], 1)} m restants")
+        bilan = f"{s['nb_vehicules']} véhicule(s) · coût film {eur(s['cout_reel_par_vehicule'])} / véhicule"
+        if r["statut"] == "En cours" and s["vehicules_restants"] is not None:
+            bilan += f" · ≈ {s['vehicules_restants']} encore possible(s)"
+        elif r["statut"] != "En cours":
+            bilan += (f" · CA − prix du rouleau : <b style='color:{GREEN if s['resultat'] >= 0 else RED}'>"
+                      f"{eur(s['resultat'], signed=True)}</b>")
+        st.markdown(f'<div class="wrad-sub">{bilan}</div>', unsafe_allow_html=True)
 
 
 # =============================================================================
@@ -3712,7 +4140,7 @@ def vehicle_form(key: str):
 
 
 def page_vehicles():
-    header("Véhicules", "Cotes des vitres enregistrées")
+    header("Véhicules")
     a, b = st.columns([3, 1], vertical_alignment="bottom")
     q = a.text_input("Rechercher", placeholder="Marque, modèle…", label_visibility="collapsed")
     if b.button("＋ Ajouter un véhicule", type="primary", width="stretch"):
@@ -3798,7 +4226,7 @@ def migrate_old_tables() -> Tuple[int, int]:
 
 
 def page_settings():
-    header("Réglages", "Calcul des prix, sauvegarde et récupération des données")
+    header("Réglages")
     with st.container(border=True):
         st.markdown("#### Calcul")
         with st.form("settings"):
@@ -3812,7 +4240,7 @@ def page_settings():
             carbu = b.number_input("Prix du carburant (€/L)", 0.0, 10.0, float(SETTINGS["prix_carburant_l"]), 0.01,
                                    format="%.2f")
             if st.form_submit_button("Enregistrer", type="primary"):
-                if save("settings", {"id": "settings", "coeff_prix": coeff, "marge_coupe_cm": marge,
+                if save("settings", {**SETTINGS, "id": "settings", "coeff_prix": coeff, "marge_coupe_cm": marge,
                                      "delai_relance_jours": int(rel), "conso_l_100km": float(conso),
                                      "prix_carburant_l": float(carbu)}, "Réglages enregistrés ✓"):
                     ss["est_coeff"] = float(coeff)
@@ -3883,11 +4311,14 @@ def page_settings():
 # =============================================================================
 # ROUTAGE
 # =============================================================================
-{
+ROUTES = {
     "Tableau de bord": page_dashboard,
+    "Agenda": page_agenda,
     "Estimateur & devis": page_estimator,
     "Clients": page_clients,
     "Rouleaux": page_rolls,
     "Véhicules": page_vehicles,
     "Réglages": page_settings,
-}[ss["page"]]()
+}
+with st.container(key=f"page_{PAGES.index(ss['page'])}"):
+    ROUTES[ss["page"]]()
