@@ -1265,7 +1265,40 @@ def normalize_client(c: Dict[str, Any]) -> Dict[str, Any]:
         "notes": c.get("notes", ""),
         "coutRevientTTC": float(c.get("coutRevientTTC", 0) or 0),   # utilisé seulement sans rouleau lié
     }
+    # Plusieurs rouleaux possibles par prestation (ex : 70 % à l'avant, 5 % à l'arrière).
+    # Les anciennes fiches (un seul rouleauId + metrageUtiliseM) sont converties automatiquement.
+    lignes = c.get("rouleaux")
+    if not isinstance(lignes, list):
+        lignes = ([{"rouleauId": out["rouleauId"], "metrageM": out["metrageUtiliseM"]}]
+                  if out["rouleauId"] else [])
+    clean = []
+    for l in lignes:
+        if not isinstance(l, dict):
+            continue
+        rid = str(l.get("rouleauId") or "")
+        m = float(l.get("metrageM", 0) or 0)
+        if rid or m > 0:
+            clean.append({"rouleauId": rid, "metrageM": m})
+    out["rouleaux"] = clean
+    if clean:                       # champs historiques gardés cohérents (1er rouleau, métrage total)
+        out["rouleauId"] = next((l["rouleauId"] for l in clean if l["rouleauId"]), "")
+        out["metrageUtiliseM"] = round(sum(l["metrageM"] for l in clean), 3)
     return out
+
+
+def client_roll_lines(c: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Lignes (rouleau, métrage) d'une fiche client."""
+    if isinstance(c.get("rouleaux"), list):
+        return c["rouleaux"]
+    return [{"rouleauId": c["rouleauId"], "metrageM": float(c.get("metrageUtiliseM", 0) or 0)}] if c.get("rouleauId") else []
+
+
+def client_roll_ids(c: Dict[str, Any]) -> List[str]:
+    return [l["rouleauId"] for l in client_roll_lines(c) if l.get("rouleauId")]
+
+
+def client_metrage_on(c: Dict[str, Any], rid: str) -> float:
+    return sum(float(l.get("metrageM", 0) or 0) for l in client_roll_lines(c) if l.get("rouleauId") == rid)
 
 
 def normalize_roll(r: Dict[str, Any]) -> Dict[str, Any]:
@@ -1319,9 +1352,14 @@ def roll_choices(rolls: List[Dict[str, Any]], only_active: bool = False) -> List
 
 
 def client_cost(c: Dict[str, Any], rolls_by_id: Dict[str, Dict[str, Any]]) -> float:
-    r = rolls_by_id.get(c.get("rouleauId", ""))
-    if r:
-        return round(c["metrageUtiliseM"] * roll_cost_per_m(r), 2)
+    total, linked = 0.0, False
+    for l in client_roll_lines(c):
+        r = rolls_by_id.get(l.get("rouleauId", ""))
+        if r:
+            linked = True
+            total += float(l.get("metrageM", 0) or 0) * roll_cost_per_m(r)
+    if linked:
+        return round(total, 2)
     return round(c.get("coutRevientTTC", 0.0), 2)
 
 
@@ -1335,12 +1373,17 @@ def is_done(c: Dict[str, Any]) -> bool:
 
 
 def roll_stats(r: Dict[str, Any], clients: List[Dict[str, Any]]) -> Dict[str, Any]:
-    linked = [c for c in clients if c.get("rouleauId") == r["id"] and is_done(c)]
+    linked = [c for c in clients if r["id"] in client_roll_ids(c) and is_done(c)]
     nb = len(linked)
-    used = sum(c["metrageUtiliseM"] for c in linked)
+    used = sum(client_metrage_on(c, r["id"]) for c in linked)
     restant = max(0.0, r["longueur_m"] - used)
     avg_m = used / nb if nb else 0.0
-    ca = sum(c["prixFactureTTC"] - client_frais(c) for c in linked)   # hors frais de trajet
+    # CA hors frais de trajet ; si plusieurs rouleaux sur une pose, le CA est réparti au prorata du métrage.
+    ca = 0.0
+    for c in linked:
+        tot_m = sum(float(l.get("metrageM", 0) or 0) for l in client_roll_lines(c) if l.get("rouleauId"))
+        part = (client_metrage_on(c, r["id"]) / tot_m) if tot_m else 1.0 / max(1, len(client_roll_ids(c)))
+        ca += (c["prixFactureTTC"] - client_frais(c)) * part
     return {
         "nb_vehicules": nb,
         "metres_utilises": used,
@@ -1369,10 +1412,10 @@ def global_roll_stats(rolls: List[Dict[str, Any]], clients: List[Dict[str, Any]]
         proj = [stats[r["id"]]["projection_total"] for r in rolls if stats[r["id"]]["projection_total"]]
         moy_veh = sum(proj) / len(proj) if proj else None
         moy_label = "projection (aucun rouleau terminé)" if proj else "pas encore de données"
-        done_linked = [c for c in clients if is_done(c) and c.get("rouleauId") in stats]
+        done_linked = [c for c in clients if is_done(c) and any(i in stats for i in client_roll_ids(c))]
         rb = {r["id"]: r for r in rolls}
         cout_moy = (sum(client_cost(c, rb) for c in done_linked) / len(done_linked)) if done_linked else None
-    linked_done = [c for c in clients if is_done(c) and c.get("rouleauId")]
+    linked_done = [c for c in clients if is_done(c) and client_roll_ids(c)]
     met_moy = sum(c["metrageUtiliseM"] for c in linked_done) / len(linked_done) if linked_done else None
     tot_len = sum(r["longueur_m"] for r in rolls)
     prix_m_moy = sum(r["prix_achat_ttc"] for r in rolls) / tot_len if tot_len else None
@@ -1863,7 +1906,8 @@ class WradPDFGenerator:
             if roll_nom:
                 info_data.append([
                     Paragraph("", table_cell),
-                    Paragraph(f"<font color='#71717A' size='8'>Film : {roll_nom} (Laize {laize_cm:.0f} cm)</font>", table_cell)
+                    Paragraph(f"<font color='#71717A' size='8'>Film : {roll_nom}"
+                              + (f" (Laize {laize_cm:.0f} cm)" if laize_cm else "") + "</font>", table_cell)
                 ])
 
             t_info = Table(info_data, colWidths=[8.5 * cm, 8.5 * cm])
@@ -1970,6 +2014,7 @@ class WradPDFGenerator:
         gen = vehicule.get('generation', '')
         veh_full = f"{marque} {modele}" + (f" ({annee})" if annee else "")
 
+        laize_txt = f" (Laize {laize_cm:.0f} cm)" if laize_cm else ""
         html_content = f"""<!DOCTYPE html>
 <html lang="fr">
 <head>
@@ -2153,7 +2198,7 @@ class WradPDFGenerator:
         <div class="info-col-title">Véhicule concerné</div>
         <div class="info-col-val">{veh_full}</div>
         {f'<div class="info-col-sub">{gen}</div>' if gen else ''}
-        {f'<div class="info-col-sub" style="margin-top: 4px;">Film : {roll_nom} (Laize {laize_cm:.0f} cm)</div>' if roll_nom else ''}
+        {f'<div class="info-col-sub" style="margin-top: 4px;">Film : {roll_nom}{laize_txt}</div>' if roll_nom else ''}
       </div>
       <div style="text-align: right;">
         <div class="info-col-title">Client</div>
@@ -2885,7 +2930,7 @@ def client_form(cid: str):
     existing = next((c for c in CLIENTS if c["id"] == cid), None)
     c = dict(existing) if existing else normalize_client({
         "statut": "Posé", "datePose": today_iso(), "statutPaiement": "Payé", "reglement": "Espèces",
-        "rouleauId": ss.get("est_roll_id", "")})
+        "rouleaux": [{"rouleauId": ss.get("est_roll_ar", ""), "metrageM": 0.0}] if ss.get("est_roll_ar") else []})
     with st.container(border=True):
         top = st.columns([4, 1])
         top[0].markdown(f"### {'Modifier : ' + c['clientNom'] if existing else 'Nouveau client'}")
@@ -2903,8 +2948,8 @@ def client_form(cid: str):
                         unsafe_allow_html=True)
 
         choices = roll_choices(ROLLS)
-        roll_labels = ["Aucun rouleau"] + [l for l, _ in choices]
-        roll_ids = [""] + [i for _, i in choices]
+        label_by_id = {i: l for l, i in choices}
+        id_by_label = {l: i for l, i in choices}
         packs = PRESTATIONS if c["pack"] in PRESTATIONS else PRESTATIONS + [c["pack"]]
 
         st.markdown("**Lieu de la prestation**")
@@ -2944,9 +2989,24 @@ def client_form(cid: str):
             immat = b.text_input("Immatriculation", c["immatriculation"])
             pack = a.selectbox("Prestation", packs, idx_of(packs, c["pack"]))
             teinte = b.selectbox("Teinte", ["—"] + TEINTES, idx_of(["—"] + TEINTES, c["teinte"]))
-            roll_i = a.selectbox("Rouleau utilisé", range(len(roll_labels)), idx_of(roll_ids, c["rouleauId"]),
-                                 format_func=lambda i: roll_labels[i])
-            metrage = b.number_input("Métrage utilisé (m)", 0.0, 100.0, float(c["metrageUtiliseM"]), 0.1, format="%.2f")
+
+            st.markdown("**Rouleaux utilisés** <span class='wrad-sub'>· une ligne par rouleau "
+                        "(ex : 70 % à l'avant, 5 % à l'arrière) · ligne vide en bas pour en ajouter</span>",
+                        unsafe_allow_html=True)
+            lignes = client_roll_lines(c)
+            if not lignes and c["metrageUtiliseM"] > 0:      # ancienne fiche : métrage sans rouleau
+                lignes = [{"rouleauId": "", "metrageM": c["metrageUtiliseM"]}]
+            df_r = pd.DataFrame([{"Rouleau": label_by_id.get(l["rouleauId"]) if l.get("rouleauId") else None,
+                                  "Métrage (m)": float(l.get("metrageM", 0) or 0)} for l in lignes],
+                                columns=["Rouleau", "Métrage (m)"])
+            ed_r = st.data_editor(
+                df_r, key=f"cli_rolls_{cid}", num_rows="dynamic", width="stretch", hide_index=True,
+                column_config={
+                    "Rouleau": st.column_config.SelectboxColumn(options=[l for l, _ in choices], width="large",
+                                                                help="Laisser vide = métrage sans rouleau lié"),
+                    "Métrage (m)": st.column_config.NumberColumn(min_value=0.0, max_value=100.0, step=0.1,
+                                                                 format="%.2f", default=0.0),
+                })
 
             st.markdown("**Suivi & dates**")
             a, b = st.columns(2)
@@ -2972,12 +3032,21 @@ def client_form(cid: str):
                         d_pose = date.today()
                     if statut == "Devis envoyé" and not d_devis:
                         d_devis = date.today()
+                    new_lines = []
+                    for _, row in ed_r.iterrows():
+                        lab = row.get("Rouleau")
+                        rid = id_by_label.get(lab, "") if isinstance(lab, str) else ""
+                        m = to_float(row.get("Métrage (m)"), 0.0) or 0.0
+                        if rid or m > 0:
+                            new_lines.append({"rouleauId": rid, "metrageM": float(m)})
                     c.update({
                         "clientNom": nom.strip(), "telephone": tel.strip(), "contact": contact.strip(),
                         "source": "" if src == "—" else src, "parrain": parrain.strip(), "vehicule": veh.strip(),
                         "immatriculation": immat.strip().upper(), "pack": pack,
-                        "teinte": "" if teinte == "—" else teinte, "rouleauId": roll_ids[roll_i],
-                        "metrageUtiliseM": float(metrage), "statut": statut,
+                        "teinte": "" if teinte == "—" else teinte,
+                        "rouleaux": new_lines,
+                        "rouleauId": next((l["rouleauId"] for l in new_lines if l["rouleauId"]), ""),
+                        "metrageUtiliseM": round(sum(l["metrageM"] for l in new_lines), 3), "statut": statut,
                         "dateDevis": d_devis.isoformat() if d_devis else "",
                         "dateRdv": d_rdv.isoformat() if d_rdv else "",
                         "datePose": d_pose.isoformat() if d_pose else "",
@@ -2988,6 +3057,7 @@ def client_form(cid: str):
                         "allerRetour": bool(ar),
                         "fraisDeplacementTTC": float(frais_dep) if lieu == LIEU_DOMICILE else 0.0,
                     })
+                    c = normalize_client(c)
                     if save("clients", c, f"Fiche de {c['clientNom']} enregistrée ✓"):
                         ss["edit_client"] = None
                         ss["tbl_ver"] += 1
@@ -3150,13 +3220,14 @@ def set_vitres(vitres, meta, status):
     ss["vit_ver"] += 1
 
 
-def on_roll_change():
-    rid = ss.get("est_roll_sel", "")
+def on_roll_change(zone: str):
+    """zone = "ar" (3/4 arrière) ou "av" (vitres avant) : reprend laize et prix du mètre du rouleau choisi."""
+    rid = ss.get(f"est_roll_{zone}_sel", "")
     r = ROLLS_BY_ID.get(rid)
-    ss["est_roll_id"] = rid
+    ss[f"est_roll_{zone}"] = rid
     if r:
-        ss["est_laize"] = float(r["laize_cm"])
-        ss["est_prix_m"] = round(roll_cost_per_m(r), 2)
+        ss[f"est_laize_{zone}"] = float(r["laize_cm"])
+        ss[f"est_prix_{zone}"] = round(roll_cost_per_m(r), 2)
 
 
 def vitres_editor(vitres: List[Dict[str, Any]], key: str, with_inclus: bool) -> Tuple[List[Dict[str, Any]], bool]:
@@ -3246,19 +3317,27 @@ def page_estimator():
         ids = [i for _, i in choices] + [""]
         labels = {i: l for l, i in choices}
         labels[""] = "Saisie manuelle"
-        if "est_roll_sel" not in ss or ss["est_roll_sel"] not in ids:
-            ss["est_roll_sel"] = ids[0]
-            on_roll_change()
-        ss.setdefault("est_laize", 101.0)
-        ss.setdefault("est_prix_m", 8.04)
+        for z in ("ar", "av"):
+            if f"est_roll_{z}_sel" not in ss or ss[f"est_roll_{z}_sel"] not in ids:
+                ss[f"est_roll_{z}_sel"] = ids[0]
+                on_roll_change(z)
+            ss.setdefault(f"est_laize_{z}", 101.0)
+            ss.setdefault(f"est_prix_{z}", 8.04)
         if "est_coeff" not in ss:
             ss["est_coeff"] = float(SETTINGS["coeff_prix"])
-        a, b, c, d = st.columns([3, 1, 1, 1])
-        a.selectbox("Rouleau utilisé pour le calcul", ids, key="est_roll_sel", format_func=lambda i: labels[i],
-                    on_change=on_roll_change)
-        laize = b.number_input("Laize (cm)", 20.0, 200.0, key="est_laize", step=1.0)
-        prix_m = c.number_input("Prix du mètre (€)", 0.0, 200.0, key="est_prix_m", step=0.1, format="%.2f")
-        coeff = d.number_input("Coefficient", 0.1, 20.0, key="est_coeff", step=0.1, format="%.2f")
+        st.markdown("**Rouleaux utilisés** <span class='wrad-sub'>· un rouleau pour l'arrière, un pour l'avant "
+                    "(ex : 5 % à l'arrière, 70 % à l'avant) — choisissez le même si c'est le même film</span>",
+                    unsafe_allow_html=True)
+        zones_ui = {}
+        for z, titre in (("ar", "Rouleau 3/4 arrière"), ("av", "Rouleau vitres avant")):
+            a, b, c = st.columns([3, 1, 1])
+            a.selectbox(titre, ids, key=f"est_roll_{z}_sel", format_func=lambda i: labels[i],
+                        on_change=on_roll_change, args=(z,))
+            lz = b.number_input("Laize (cm)", 20.0, 200.0, key=f"est_laize_{z}", step=1.0)
+            pm = c.number_input("Prix du mètre (€)", 0.0, 200.0, key=f"est_prix_{z}", step=0.1, format="%.2f")
+            zones_ui[z] = {"rid": ss.get(f"est_roll_{z}", ""), "laize": lz, "prix_m": pm}
+        a, _ = st.columns([1, 4])
+        coeff = a.number_input("Coefficient", 0.1, 20.0, key="est_coeff", step=0.1, format="%.2f")
 
     with st.container(border=True):
             st.markdown("#### Vitres du véhicule")
@@ -3272,27 +3351,47 @@ def page_estimator():
                 st.rerun()
 
     marge = float(SETTINGS.get("marge_coupe_cm", 5.0))
-    results, nest_tot = {}, None
-    for k, vs in (("arriere", [v for v in vitres if v["zone"] == "arriere"]),
-                  ("avant", [v for v in vitres if v["zone"] == "avant"]), ("total", vitres)):
-        nest = StrictHorizontalNestingEngine.compute(vs, laize, marge)
+    zar, zav = zones_ui["ar"], zones_ui["av"]
+    # Même film devant et derrière : tout se découpe dans un seul rouleau (plan de coupe commun).
+    meme_rouleau = (zar["rid"] == zav["rid"] and zar["laize"] == zav["laize"] and zar["prix_m"] == zav["prix_m"])
+    results, nests = {}, {}
+    for k, z, vs in (("arriere", zar, [v for v in vitres if v["zone"] == "arriere"]),
+                     ("avant", zav, [v for v in vitres if v["zone"] == "avant"])):
+        nest = StrictHorizontalNestingEngine.compute(vs, z["laize"], marge)
+        nests[k] = nest
         m = nest["total_linear_m"]
-        results[k] = {"m": m, "cost": m * prix_m, "prix": m * prix_m * coeff}
-        if k == "total":
-            nest_tot = nest
+        results[k] = {"m": m, "cost": m * z["prix_m"], "prix": m * z["prix_m"] * coeff,
+                      "lignes": [{"rouleauId": z["rid"], "metrageM": round(m, 2)}]}
+    if meme_rouleau:
+        nest = StrictHorizontalNestingEngine.compute(vitres, zar["laize"], marge)
+        nests["total"] = nest
+        m = nest["total_linear_m"]
+        results["total"] = {"m": m, "cost": m * zar["prix_m"], "prix": m * zar["prix_m"] * coeff,
+                            "lignes": [{"rouleauId": zar["rid"], "metrageM": round(m, 2)}]}
+    else:
+        m = results["arriere"]["m"] + results["avant"]["m"]
+        cost = results["arriere"]["cost"] + results["avant"]["cost"]
+        results["total"] = {"m": m, "cost": cost, "prix": cost * coeff,
+                            "lignes": results["arriere"]["lignes"] + results["avant"]["lignes"]}
 
     if True:
         p = st.columns(3)
         for col, (k, t) in zip(p, (("arriere", "3/4 arrière"), ("avant", "Vitres avant"), ("total", "Véhicule complet"))):
             kpi(col, t, eur(results[k]["prix"]).replace(",00", ""),
                 f"{num(results[k]['m'])} m · film {eur(results[k]['cost'])}", accent=(k == "total"))
-        with st.container(border=True):
-            warn = nest_tot.get("has_seam_warning")
-            st.markdown(f"**Plan de coupe** <span class='wrad-sub'>· véhicule complet · rendement "
-                        f"{num(nest_tot.get('efficiency_pct', 0), 0)} %</span>"
-                        + (f" <span style='color:{RED}'>· raccord nécessaire</span>" if warn else ""),
-                        unsafe_allow_html=True)
-            st.markdown(plan_svg(nest_tot, laize), unsafe_allow_html=True)
+        plans = ([("total", "véhicule complet", zar["laize"])] if meme_rouleau
+                 else [("arriere", "rouleau 3/4 arrière", zar["laize"]), ("avant", "rouleau vitres avant", zav["laize"])])
+        for k, titre, lz in plans:
+            nest = nests[k]
+            if not nest.get("placed"):
+                continue
+            with st.container(border=True):
+                warn = nest.get("has_seam_warning")
+                st.markdown(f"**Plan de coupe** <span class='wrad-sub'>· {titre} · rendement "
+                            f"{num(nest.get('efficiency_pct', 0), 0)} %</span>"
+                            + (f" <span style='color:{RED}'>· raccord nécessaire</span>" if warn else ""),
+                            unsafe_allow_html=True)
+                st.markdown(plan_svg(nest, lz), unsafe_allow_html=True)
 
     # ---------------- Devis
     st.markdown("### Devis")
@@ -3340,8 +3439,16 @@ def page_estimator():
         mq, md, an = ss.get("est_marque", ""), ss.get("est_modele", ""), ss.get("est_annee", "")
         num_devis = f"WRAD-{datetime.now().strftime('%Y%m%d-%H%M')}"
         full_desc = f"{desc} — Teinte {d_teinte}"
-        r = ROLLS_BY_ID.get(ss.get("est_roll_id", ""))
-        film_nom = roll_title(r) if r else ""
+        r_ar, r_av = ROLLS_BY_ID.get(zar["rid"]), ROLLS_BY_ID.get(zav["rid"])
+        if pk == "arriere":
+            film_nom, laize = (roll_title(r_ar) if r_ar else ""), zar["laize"]
+        elif pk == "avant":
+            film_nom, laize = (roll_title(r_av) if r_av else ""), zav["laize"]
+        elif meme_rouleau:
+            film_nom, laize = (roll_title(r_ar) if r_ar else ""), zar["laize"]
+        else:
+            parts = [f"{t} : {roll_title(r)}" for t, r in (("arrière", r_ar), ("avant", r_av)) if r]
+            film_nom, laize = " · ".join(parts), 0.0
         from xml.sax.saxutils import escape
         buf = io.BytesIO()
         veh = {"marque": escape(mq), "modele": escape(md), "annee": escape(an),
@@ -3360,8 +3467,7 @@ def page_estimator():
             else:
                 cl = normalize_client({
                     "clientNom": d_nom.strip(), "telephone": d_tel.strip(), "vehicule": f"{mq} {md} {an}".strip(),
-                    "pack": pack_crm, "teinte": d_teinte, "rouleauId": ss.get("est_roll_id", ""),
-                    "metrageUtiliseM": results[pk]["m"], "prixFactureTTC": d_total, "statut": "Devis envoyé",
+                    "pack": pack_crm, "teinte": d_teinte, "rouleaux": results[pk]["lignes"], "prixFactureTTC": d_total, "statut": "Devis envoyé",
                     "lieuPose": d_lieu, "distanceKm": d_dist, "allerRetour": d_ar, "fraisDeplacementTTC": d_frais,
                     "statutPaiement": "À encaisser", "source": d_src, "dateDevis": today_iso(), "categorie": d_cat,
                     "notes": f"Devis {num_devis}"})
@@ -3543,7 +3649,7 @@ def page_rolls():
                 ss["edit_roll"] = r["id"]
                 st.rerun()
             with b3.popover("Suppr.", width="stretch"):
-                n = sum(1 for c in CLIENTS if c.get("rouleauId") == r["id"])
+                n = sum(1 for c in CLIENTS if r["id"] in client_roll_ids(c))
                 st.write(f"Supprimer **{roll_title(r)}** ?" + (f" {n} fiche(s) y sont liées." if n else ""))
                 if st.button("Oui, supprimer", key=f"dl_{r['id']}", type="primary"):
                     if remove("rouleaux", r["id"]):
